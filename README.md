@@ -623,7 +623,7 @@ If you see an error message similar to the following, you may need to copy over
 root CA certificates for the TLS handshake to work within sasl-xoauth2:
 
 ```
-[sasl-xoauth2] auth failed (sasl-xoauth2 0.29): token request for /etc/tokens/... to https://... failed: error setting certificate file: /etc/ssl/certs/ca-certificates.crt
+[sasl-xoauth2] auth failed (sasl-xoauth2 0.30): token request for /etc/tokens/... to https://... failed: error setting certificate file: /etc/ssl/certs/ca-certificates.crt
 ```
 
 To copy certificates manually, assuming the Postfix root is
@@ -1304,7 +1304,7 @@ Next, test your token file:
 ```
 $ sudo -u postfix sasl-xoauth2-tool test-token-refresh ./bad-token.json
 Config check passed.
-auth failed (sasl-xoauth2 0.29):
+auth failed (sasl-xoauth2 0.30):
   2026-10-20 09:18:59: TokenStore::Read: file=./bad-token.json
   2026-10-20 09:18:59: TokenStore::Read: grant_type=refresh_token, refresh=<redacted, 103 bytes>, access=<redacted, 215 bytes>, user=
   2026-10-20 09:18:59: TokenStore::Refresh: attempt 1
@@ -1339,9 +1339,9 @@ Installations](#removing-older-installations)):
 
 ```
 $ sasl-xoauth2-tool --version
-sasl-xoauth2-tool 0.29 (/usr/bin/sasl-xoauth2-tool)
-test-config       0.29 (/usr/lib/x86_64-linux-gnu/sasl-xoauth2/test-config)
-plugin            0.29 (/usr/lib/x86_64-linux-gnu/sasl2/libsasl-xoauth2.so)
+sasl-xoauth2-tool 0.30 (/usr/bin/sasl-xoauth2-tool)
+test-config       0.30 (/usr/lib/x86_64-linux-gnu/sasl-xoauth2/test-config)
+plugin            0.30 (/usr/lib/x86_64-linux-gnu/sasl2/libsasl-xoauth2.so)
 configuration     /etc/sasl-xoauth2.conf
 ```
 
@@ -1562,7 +1562,7 @@ Tokens and secrets are always redacted; user names, token file paths, token
 endpoints and the provider's error responses are logged (with control
 characters escaped and long responses cut, so they cannot forge or flood log
 lines). Every failure message names the plugin version, e.g. `[sasl-xoauth2]
-auth failed (sasl-xoauth2 0.29): token request for /etc/tokens/relay@contoso.com
+auth failed (sasl-xoauth2 0.30): token request for /etc/tokens/relay@contoso.com
 to https://login.microsoftonline.com/... failed: HTTP 400 invalid_grant: ...`.
 Independently of these settings, sasl-xoauth2 logs an error when it obtained a
 new token but could not store it in the token file. The recommended
