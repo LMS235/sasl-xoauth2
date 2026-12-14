@@ -100,7 +100,6 @@ void SetPasswordToExpiredTokenWithOtherOverrides(
 
 void SetPasswordToInvalidToken() {
   FILE *f = OpenTempTokenFile();
-  std::string expiry_str = std::to_string(0);
   fprintf(f, "invalid");
   fclose(f);
 }
@@ -223,10 +222,13 @@ int FakeGetAuthName(void *, int id, const char **result, unsigned int *len) {
 
 int FakeGetPassword(sasl_conn_t *, void *, int id, sasl_secret_t **pass) {
   assert(id == SASL_CB_PASS);
-  auto *p = static_cast<sasl_secret_t *>(
-      malloc(sizeof(sasl_secret_t) + s_password.size() + 1));
+  // As with Cyrus SASL, the secret belongs to the application (here: this
+  // buffer), not to the plugin, which only reads it.
+  static std::vector<unsigned char> s_secret;
+  s_secret.assign(sizeof(sasl_secret_t) + s_password.size() + 1, 0);
+  auto *p = reinterpret_cast<sasl_secret_t *>(s_secret.data());
   p->len = s_password.size();
-  strcpy(reinterpret_cast<char *>(p->data), s_password.c_str());
+  memcpy(p->data, s_password.c_str(), s_password.size() + 1);
   *pass = p;
   return SASL_OK;
 }
@@ -312,7 +314,7 @@ bool TestWithPrompts(sasl_client_plug_t plug) {
 
   TEST_ASSERT_OK(plug.mech_step(context, &params, nullptr, 0, &prompt_need,
                                 &to_server, &to_server_len, &out_params));
-  fprintf(stderr, "to_server=[%s], len=%d\n", to_server, to_server_len);
+  fprintf(stderr, "to_server=[%s], len=%u\n", to_server, to_server_len);
   TEST_ASSERT(strstr(to_server, "Bearer") != nullptr);
   TEST_ASSERT(strstr(to_server, kUserName.c_str()) != nullptr);
 
@@ -375,7 +377,7 @@ bool TestWithoutPrompts(sasl_client_plug_t plug) {
 
   TEST_ASSERT_OK(plug.mech_step(context, &params, nullptr, 0, &prompt_need,
                                 &to_server, &to_server_len, &out_params));
-  fprintf(stderr, "to_server=[%s], len=%d\n", to_server, to_server_len);
+  fprintf(stderr, "to_server=[%s], len=%u\n", to_server, to_server_len);
   TEST_ASSERT(strstr(to_server, "Bearer") != nullptr);
   TEST_ASSERT(strstr(to_server, kUserName.c_str()) != nullptr);
 
@@ -410,7 +412,7 @@ bool TestWithCallbacks(sasl_client_plug_t plug) {
 
   TEST_ASSERT_OK(plug.mech_step(context, &params, nullptr, 0, nullptr,
                                 &to_server, &to_server_len, &out_params));
-  fprintf(stderr, "to_server=[%s], len=%d\n", to_server, to_server_len);
+  fprintf(stderr, "to_server=[%s], len=%u\n", to_server, to_server_len);
   TEST_ASSERT(strstr(to_server, "Bearer") != nullptr);
   TEST_ASSERT(strstr(to_server, kUserName.c_str()) != nullptr);
 
@@ -424,12 +426,8 @@ bool TestWithCallbacks(sasl_client_plug_t plug) {
 bool TestWithExpiryAfter2038(sasl_client_plug_t plug) {
   PrintTestName(__func__);
   SetPasswordToValidTokenAfter2038();
-  bool intercept_called = false;
-  sasl_xoauth2::SetHttpInterceptForTesting(
-      [&intercept_called](sasl_xoauth2::HttpPostOptions options) {
-        intercept_called = true;
-        return SASL_FAIL;
-      });
+  FakeTokenEndpoint endpoint;
+  endpoint.Install();
 
   sasl_utils_t utils = {};
   utils.free = &FakeFree;
@@ -448,11 +446,12 @@ bool TestWithExpiryAfter2038(sasl_client_plug_t plug) {
   unsigned int to_server_len = 0;
   sasl_out_params_t out_params = {};
 
-  // The token is valid until 2100, so it is sent as-is with no refresh.
+  // The expiry (2100) is read as a 64-bit time without error, but no token
+  // lives that long, so it is not trusted and a new token is requested.
   TEST_ASSERT_OK(plug.mech_step(context, &params, nullptr, 0, nullptr,
                                 &to_server, &to_server_len, &out_params));
-  TEST_ASSERT(strstr(to_server, "Bearer access") != nullptr);
-  TEST_ASSERT(!intercept_called);
+  TEST_ASSERT(strstr(to_server, "Bearer refreshed_access") != nullptr);
+  TEST_ASSERT(endpoint.calls == 1);
 
   return true;
 }
@@ -483,7 +482,7 @@ bool TestWithCallbacksAndUserOverride(sasl_client_plug_t plug) {
 
   TEST_ASSERT_OK(plug.mech_step(context, &params, nullptr, 0, nullptr,
                                 &to_server, &to_server_len, &out_params));
-  fprintf(stderr, "to_server=[%s], len=%d\n", to_server, to_server_len);
+  fprintf(stderr, "to_server=[%s], len=%u\n", to_server, to_server_len);
   TEST_ASSERT(strstr(to_server, "Bearer") != nullptr);
   TEST_ASSERT(strstr(to_server, kUserName.c_str()) == nullptr);
   TEST_ASSERT(strstr(to_server, kUserNameOverride.c_str()) != nullptr);
@@ -535,7 +534,7 @@ bool TestWithCallbacksAndOtherOverrides(sasl_client_plug_t plug) {
 
   TEST_ASSERT_OK(plug.mech_step(context, &params, nullptr, 0, nullptr,
                                 &to_server, &to_server_len, &out_params));
-  fprintf(stderr, "to_server=[%s], len=%d\n", to_server, to_server_len);
+  fprintf(stderr, "to_server=[%s], len=%u\n", to_server, to_server_len);
   TEST_ASSERT(strstr(to_server, "Bearer") != nullptr);
   TEST_ASSERT(strstr(to_server, "refreshed_access") != nullptr);
   TEST_ASSERT(strstr(to_server, kUserName.c_str()) != nullptr);
@@ -578,7 +577,7 @@ bool TestWithPermanentError(sasl_client_plug_t plug) {
 
   TEST_ASSERT_OK(plug.mech_step(context, &params, nullptr, 0, nullptr,
                                 &to_server, &to_server_len, &out_params));
-  fprintf(stderr, "to_server=[%s], len=%d\n", to_server, to_server_len);
+  fprintf(stderr, "to_server=[%s], len=%u\n", to_server, to_server_len);
   TEST_ASSERT(strstr(to_server, "Bearer") != nullptr);
   TEST_ASSERT(strstr(to_server, kUserName.c_str()) != nullptr);
 
@@ -586,7 +585,7 @@ bool TestWithPermanentError(sasl_client_plug_t plug) {
                            sizeof(kServerPermanentError), nullptr, &to_server,
                            &to_server_len, &out_params);
   fprintf(stderr, "err=%d\n", err);
-  fprintf(stderr, "to_server=[%s], len=%d\n", to_server, to_server_len);
+  fprintf(stderr, "to_server=[%s], len=%u\n", to_server, to_server_len);
   TEST_ASSERT(err != SASL_OK);
   TEST_ASSERT(to_server_len == 0);
 
@@ -617,7 +616,7 @@ bool TestWithTokenExpiredError(sasl_client_plug_t plug) {
 
   TEST_ASSERT_OK(plug.mech_step(context, &params, nullptr, 0, nullptr,
                                 &to_server, &to_server_len, &out_params));
-  fprintf(stderr, "to_server=[%s], len=%d\n", to_server, to_server_len);
+  fprintf(stderr, "to_server=[%s], len=%u\n", to_server, to_server_len);
   TEST_ASSERT(strstr(to_server, "Bearer") != nullptr);
   TEST_ASSERT(strstr(to_server, kUserName.c_str()) != nullptr);
 
@@ -634,7 +633,7 @@ bool TestWithTokenExpiredError(sasl_client_plug_t plug) {
                            sizeof(kServerTokenExpired), nullptr, &to_server,
                            &to_server_len, &out_params);
   fprintf(stderr, "err=%d\n", err);
-  fprintf(stderr, "to_server=[%s], len=%d\n", to_server, to_server_len);
+  fprintf(stderr, "to_server=[%s], len=%u\n", to_server, to_server_len);
   TEST_ASSERT(err == SASL_TRYAGAIN);
   TEST_ASSERT(to_server_len == 0);
   TEST_ASSERT(intercept_called);
@@ -676,7 +675,7 @@ bool TestPreemptiveTokenRefresh(sasl_client_plug_t plug) {
 
   TEST_ASSERT_OK(plug.mech_step(context, &params, nullptr, 0, nullptr,
                                 &to_server, &to_server_len, &out_params));
-  fprintf(stderr, "to_server=[%s], len=%d\n", to_server, to_server_len);
+  fprintf(stderr, "to_server=[%s], len=%u\n", to_server, to_server_len);
   TEST_ASSERT(strstr(to_server, "Bearer") != nullptr);
   TEST_ASSERT(strstr(to_server, "refreshed_access") != nullptr);
   TEST_ASSERT(strstr(to_server, kUserName.c_str()) != nullptr);
@@ -1433,8 +1432,116 @@ bool TestClientCredentialsWithCertificate() {
       cert, other_key, "id", endpoint_url, time(nullptr), &assertion, &error));
   fprintf(stderr, "expected error: %s\n", error.c_str());
   TEST_ASSERT(error.find("does not belong") != std::string::npos);
+  for (const std::string &file : {cert, key, other_key}) unlink(file.c_str());
   rmdir(dir.c_str());
   return true;
+}
+
+// A token expiry that no token can have (negative, or further ahead than the
+// longest token lifetime) is not trusted: the token is refreshed. (A negative
+// one used to overflow when the remaining lifetime was computed.)
+bool TestImplausibleExpiryRefreshed() {
+  PrintTestName(__func__);
+  auto log = sasl_xoauth2::Log::Create();
+  std::string token;
+
+  FakeTokenEndpoint endpoint;
+  endpoint.response_code = 503;
+  endpoint.response = "";
+  endpoint.Install();
+  SetPasswordToTokenFile(
+      R"({"access_token": "a", "refresh_token": "r",
+          "expiry": "-9223372036854775808"})");
+  auto store = sasl_xoauth2::TokenStore::Create(log.get(), s_password);
+  TEST_ASSERT(store != nullptr);
+  TEST_ASSERT(store->GetAccessToken(&token) != SASL_OK);
+  TEST_ASSERT(endpoint.calls == 1);
+
+  FakeTokenEndpoint refreshing;
+  refreshing.Install();
+  SetPasswordToTokenFile(TokenFileExpiringIn(8 * 86400));
+  store = sasl_xoauth2::TokenStore::Create(log.get(), s_password);
+  TEST_ASSERT(store != nullptr);
+  TEST_ASSERT_OK(store->GetAccessToken(&token));
+  TEST_ASSERT(token == "refreshed_access");
+  TEST_ASSERT(refreshing.calls == 1);
+
+  // A plausible expiry is still trusted.
+  SetPasswordToTokenFile(TokenFileExpiringIn(3600));
+  store = sasl_xoauth2::TokenStore::Create(log.get(), s_password);
+  TEST_ASSERT(store != nullptr);
+  TEST_ASSERT_OK(store->GetAccessToken(&token));
+  TEST_ASSERT(token == "access");
+  TEST_ASSERT(refreshing.calls == 1);
+  return true;
+}
+
+// A certificate from the configuration is not used for a token file that
+// brings its own proxy or CA: with those, an assertion for the real endpoint
+// could be intercepted and redeemed there. Another endpoint alone is fine
+// (the assertion is bound to it), and so is a token file's own certificate.
+bool TestConfigCertificateNotUsedThroughOverriddenTransport() {
+  PrintTestName(__func__);
+  const std::string dir = s_password + ".configcertdir";
+  const std::string cert = dir + "/cert.pem", key = dir + "/key.pem";
+  const std::string command =
+      "mkdir -p '" + dir +
+      "' && openssl req -x509 -newkey rsa:2048 -sha256 "
+      "-days 2 -nodes -subj /CN=sasl-xoauth2-test -keyout '" +
+      key + "' -out '" + cert + "' >/dev/null 2>&1";
+  if (system(command.c_str()) != 0) {
+    fprintf(stderr, "openssl not available, skipping\n");
+    return true;
+  }
+  s_cleanup_files.push_back(cert);
+  s_cleanup_files.push_back(key);
+
+  const std::string endpoint_url =
+      "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/"
+      "token";
+  Json::Value config;
+  config["client_id"] = "00001111-aaaa-2222-bbbb-3333cccc4444";
+  config["grant_type"] = "client_credentials";
+  config["scope"] = "https://outlook.office365.com/.default";
+  config["token_endpoint"] = endpoint_url;
+  config["client_certificate_file"] = cert;
+  config["client_private_key_file"] = key;
+  TEST_ASSERT_OK(sasl_xoauth2::Config::InitForTesting(config));
+
+  auto log = sasl_xoauth2::Log::Create();
+  std::string token;
+  bool ok = true;
+  const auto expect = [&](const std::string &extra, bool sent) {
+    FakeTokenEndpoint endpoint;
+    endpoint.Install();
+    SetPasswordToTokenFile("{" + extra + "}");
+    auto store = sasl_xoauth2::TokenStore::Create(log.get(), s_password);
+    const bool result = store != nullptr &&
+                        (store->GetAccessToken(&token) == SASL_OK) == sent &&
+                        endpoint.calls == (sent ? 1 : 0) &&
+                        (sent || store->last_error_permanent());
+    if (!result) fprintf(stderr, "unexpected result for {%s}\n", extra.c_str());
+    ok = ok && result;
+  };
+  expect("", true);
+  expect(R"("token_endpoint": "https://login.example/token")", true);
+  expect(R"("ca_bundle_file": "/tmp/attacker-ca.pem")", false);
+  expect(R"("ca_certs_dir": "/tmp/attacker-ca")", false);
+  expect(R"("proxy": "http://attacker.example:3128")", false);
+  expect(R"("ca_bundle_file": "/tmp/own-ca.pem",
+            "client_certificate_file": ")" + cert + R"(",
+            "client_private_key_file": ")" + key + R"(")",
+         true);
+
+  Json::Value default_config;
+  default_config["client_id"] = "dummy client id";
+  default_config["client_secret"] = "dummy client secret";
+  TEST_ASSERT_OK(sasl_xoauth2::Config::InitForTesting(default_config));
+  sasl_xoauth2::SetHttpInterceptForTesting(&DefaultHttpIntercept);
+  unlink(cert.c_str());
+  unlink(key.c_str());
+  rmdir(dir.c_str());
+  return ok;
 }
 
 // A scheduled refresh running as root must not take the token file (or its
@@ -1587,6 +1694,8 @@ int main(int argc, char **argv) {
   TEST_ABORT(TestConfigSecretNotSentToOverriddenEndpoint());
   TEST_ABORT(TestTokenLifetimeHandling());
   TEST_ABORT(TestClientCredentialsWithCertificate());
+  TEST_ABORT(TestImplausibleExpiryRefreshed());
+  TEST_ABORT(TestConfigCertificateNotUsedThroughOverriddenTransport());
   TEST_ABORT(TestRootKeepsTokenFileOwner());
   TEST_ABORT(TestRootDoesNotChownPlantedLockFile());
   TEST_ABORT(TestWriteFailureReported());

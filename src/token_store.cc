@@ -460,18 +460,33 @@ int TokenStore::RequestToken() {
   }
 
   // A token file that sends requests elsewhere (another endpoint, proxy or CA)
-  // must bring its own client secret: the configured one is only sent where
-  // the configuration says. (A client assertion names its endpoint as
-  // audience, so it is useless anywhere else and needs no such check.)
+  // must bring its own credentials: those from the configuration are only
+  // sent where the configuration says.
   const auto differs = [](const std::optional<std::string> &override_value,
                           const std::string &config_value) {
     return override_value && *override_value != config_value;
   };
-  const bool connection_overridden =
-      differs(override_token_endpoint_, config->token_endpoint()) ||
+  // A client assertion names its endpoint as audience, so another endpoint
+  // cannot use it. Another proxy or CA can, though: a TLS-intercepting proxy
+  // or a CA of the token file's choosing lets whoever runs it read an
+  // assertion for the real endpoint and redeem it there while it is valid.
+  const bool transport_overridden =
       differs(override_proxy_, config->proxy()) ||
       differs(override_ca_bundle_file_, config->ca_bundle_file()) ||
       differs(override_ca_certs_dir_, config->ca_certs_dir());
+  const bool connection_overridden =
+      transport_overridden ||
+      differs(override_token_endpoint_, config->token_endpoint());
+  if (use_certificate && transport_overridden &&
+      !override_client_certificate_file_) {
+    log_->Error(
+        "token request for %s: the token file overrides proxy or CA "
+        "settings but not client_certificate_file; refusing to use the "
+        "configured client certificate there (set client_certificate_file "
+        "in the token file)",
+        path_for_log.c_str());
+    return Fail(/*permanent=*/true, SASL_FAIL);
+  }
   if (!use_certificate && connection_overridden && !override_client_secret_ &&
       !config->client_secret().empty()) {
     log_->Error(
@@ -694,10 +709,16 @@ int TokenStore::Read() {
     std::string access;
     if (root.isMember("access_token")) access = root["access_token"].asString();
     time_t expiry = 0;
-    // stoll, not stoi: Unix times from 2038-01-19 on do not fit in an int.
+    // 64 bits: Unix times from 2038-01-19 on do not fit in an int.
     if (root.isMember("expiry")) {
       long long value = 0;
-      if (ParseInteger(root["expiry"].asString(), &value)) {
+      // No token lives longer than kMaxTokenLifetimeSec: a later expiry
+      // would keep a token in use that the server may long have rejected
+      // (Microsoft gives no hint to refresh), and a negative one is no time
+      // at all.
+      if (ParseInteger(root["expiry"].asString(), &value) && value >= 0 &&
+          value <=
+              static_cast<long long>(time(nullptr)) + kMaxTokenLifetimeSec) {
         expiry = static_cast<time_t>(value);
       } else {
         // Not fatal: the token is merely treated as expired and refreshed.

@@ -158,8 +158,7 @@ Log::Target GetLogTarget() {
 
 }  // namespace
 
-Client::Client() {
-  log_ = Log::Create(GetLogOptions(), GetLogTarget());
+Client::Client() : log_(Log::Create(GetLogOptions(), GetLogTarget())) {
   log_->Write("Client: created");
 }
 

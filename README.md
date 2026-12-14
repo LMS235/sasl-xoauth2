@@ -1387,7 +1387,14 @@ A token file that sets a different `token_endpoint`, `proxy`, `ca_bundle_file`
 or `ca_certs_dir` than `/etc/sasl-xoauth2.conf` must also set its own
 `client_secret` (empty for public clients) or use a certificate: sasl-xoauth2
 does not send the client secret from the configuration file anywhere else
-than the configuration says.
+than the configuration says. Likewise, a token file that sets a different
+`proxy`, `ca_bundle_file` or `ca_certs_dir` must set its own
+`client_certificate_file` to use a certificate; the one from the configuration
+file is not used there (a different `token_endpoint` alone is fine: each
+client assertion is bound to its endpoint).
+
+An `expiry` in a token file that is negative or more than 7 days ahead is
+ignored, and a new token is requested.
 
 ## Running in Production
 
@@ -1468,8 +1475,11 @@ token is still valid. Run once a day, it
 
 Run as root, it switches to the owner of the token directory (normally
 `postfix`) before touching any token file, so files keep their owner and a
-root-run refresh cannot be tricked by links planted in the directory. Running
-it as the Postfix user directly, as below, is preferable. A systemd timer,
+root-run refresh cannot be tricked by links planted in the directory. In a
+directory only root can change, it switches to the owner of the token file
+instead; it refuses root-owned directories and token files that other users
+can write to. Running it as the Postfix user directly, as below, is
+preferable. A systemd timer,
 with the same file system restrictions as Postfix on Ubuntu 26.04:
 
 ```

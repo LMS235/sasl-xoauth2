@@ -82,7 +82,7 @@ class Log {
   Options options_;
   // Nothing would ever be printed (TARGET_NONE), so skip formatting entirely.
   const bool discard_;
-  void WriteLine(std::string line, bool is_error);
+  void WriteLine(const std::string &line, bool is_error);
 
   std::string summary_;
   std::string error_summary_;

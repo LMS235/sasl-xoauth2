@@ -134,13 +134,16 @@ def dump_overwrite(token:dict, output_filename:str, merge_existing:bool,
         return
     lock_fd = open_token_lock(output_filename)
     try:
-        # Never write through (or copy the owner of) a symlink planted in the
-        # token directory.
+        # Never write through (or copy the owner of) a symlink or hard link
+        # planted in the token directory: a hard link to another file would
+        # make root give the new token file that file's owner and mode.
         existing = None
         if os.path.lexists(output_filename):
             existing = os.lstat(output_filename)
             if not stat.S_ISREG(existing.st_mode):
                 raise Exception(f"Refusing to write {output_filename}: not a regular file (symlink?)")
+            if existing.st_nlink != 1:
+                raise Exception(f"Refusing to write {output_filename}: it has other hard links")
         contents:dict = {}
         if merge_existing:
             if existing is None:
@@ -813,7 +816,8 @@ sp_refresh_token = subparse.add_parser(
                 'mail is sent, and checks the setup like test-token-refresh. Exit status: 0 on '
                 'success, 1 on a transient failure, 2 on a failure that needs action (the highest '
                 'status if several files are given). When run as root, it acts as the owner of the '
-                'token directory (normally the mail system\'s user); preferably run it as that user.')
+                'token directory (normally the mail system\'s user), or, in a directory only root '
+                'can change, as the owner of the token file; preferably run it as that user.')
 sp_refresh_token.set_defaults(func=subcommand_refresh_token)
 sp_refresh_token.add_argument(
     '--config-file',

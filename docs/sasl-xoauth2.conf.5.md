@@ -97,9 +97,9 @@ The token file is also JSON-formatted.
 The contents of this token file MAY contain values for the keys described above (except for the logging-related keys).
 If they do, the value in the token file overrides the value in the main configuration file.
 
-Its own keys are `refresh_token` (required for `grant_type` `refresh_token`), `access_token` (the current access token) and `expiry` (when it expires, in seconds since the epoch, as a string or number; an invalid value is ignored and the token refreshed).
+Its own keys are `refresh_token` (required for `grant_type` `refresh_token`), `access_token` (the current access token) and `expiry` (when it expires, in seconds since the epoch, as a string or number; an invalid value, a negative one or one more than 7 days ahead is ignored and the token refreshed).
 It may additionally contain `user`, which overrides the user name sent to the server (with `client_credentials`, the mailbox address; for a shared mailbox, its address).
-A token file that sets a different `token_endpoint`, `proxy`, `ca_bundle_file` or `ca_certs_dir` than this file must also set its own `client_secret` (or use a certificate); the `client_secret` from this file is not sent there.
+A token file that sets a different `token_endpoint`, `proxy`, `ca_bundle_file` or `ca_certs_dir` than this file must also set its own `client_secret` (or use a certificate); the `client_secret` from this file is not sent there. Likewise, a token file that sets a different `proxy`, `ca_bundle_file` or `ca_certs_dir` must set its own `client_certificate_file` to use a certificate; the `client_certificate_file` from this file is not used there (a different `token_endpoint` alone is fine, as each client assertion is bound to its endpoint).
 
 This makes it possible to use the same installation of `sasl-xoauth2` to connect to two different providers simultaneously.
 This also has the benefit of providing storage for client secrets that is not world-readable.

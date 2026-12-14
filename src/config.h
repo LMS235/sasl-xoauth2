@@ -40,6 +40,7 @@ class Config {
   static void EnableLoggingToStderr();
 
   static int Init(std::string path = "");
+  // Tests only: replaces the configuration, if any (not thread-safe).
   static int InitForTesting(const Json::Value &root);
 
   static Config *Get();

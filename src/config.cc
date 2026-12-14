@@ -53,20 +53,21 @@ void Log(const char *fmt, ...) {
 }
 
 template <typename T>
-int Transform(std::string in, T *out) {
+int Transform(const std::string &in, T *out) {
   Log("sasl-xoauth2: Unknown value type.\n");
   return SASL_FAIL;
 }
 
 template <>
-int Transform(std::string in, bool *out) {
-  std::transform(in.begin(), in.end(), in.begin(),
+int Transform(const std::string &in, bool *out) {
+  std::string lower = in;
+  std::transform(lower.begin(), lower.end(), lower.begin(),
                  [](unsigned char c) { return std::tolower(c); });
-  if (in == "yes" || in == "true") {
+  if (lower == "yes" || lower == "true") {
     *out = true;
     return SASL_OK;
   }
-  if (in == "no" || in == "false") {
+  if (lower == "no" || lower == "false") {
     *out = false;
     return SASL_OK;
   }
@@ -77,13 +78,13 @@ int Transform(std::string in, bool *out) {
 }
 
 template <>
-int Transform(std::string in, std::string *out) {
+int Transform(const std::string &in, std::string *out) {
   *out = in;
   return SASL_OK;
 }
 
 template <>
-int Transform(std::string in, int *out) {
+int Transform(const std::string &in, int *out) {
   long long value = 0;
   if (!ParseInteger(in, &value) || value < INT_MIN || value > INT_MAX) {
     Log("sasl-xoauth2: Invalid integer value '%s'.\n", in.c_str());
@@ -154,14 +155,13 @@ int Config::Init(std::string path) {
 }
 
 int Config::InitForTesting(const Json::Value &root) {
-  if (s_config) {
-    Log("sasl-xoauth2: Already initialized!\n");
-    exit(1);
-  }
-
+  // Replaces an existing configuration, so that tests can try several.
   std::unique_ptr<Config> config(new Config());
   const int err = config->Init(root);
-  if (err == SASL_OK) s_config = config.release();
+  if (err == SASL_OK) {
+    delete s_config;
+    s_config = config.release();
+  }
   return err;
 }
 
