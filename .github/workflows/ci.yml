@@ -1,0 +1,90 @@
+# Builds and tests the plugin, the helper and the tool on every push and pull
+# request.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_DEPENDENCIES: >-
+    build-essential cmake pkg-config pandoc libsasl2-dev
+    libcurl4-openssl-dev libjsoncpp-dev libssl-dev
+
+jobs:
+  build-and-test:
+    name: Build and test (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: release
+            build_type: RelWithDebInfo
+            cxx_flags: ""
+          - name: asan-ubsan
+            build_type: Debug
+            cxx_flags: -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $BUILD_DEPENDENCIES
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DCMAKE_CXX_FLAGS="${{ matrix.cxx_flags }}"
+
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      # Some tests (keeping the token file owner, refusing planted lock files)
+      # only run as root.
+      - name: Test as root
+        run: sudo ./build/src/sasl-xoauth2_test
+
+  scripts:
+    name: Check scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $BUILD_DEPENDENCIES shellcheck
+
+      # The tool is generated from its template by CMake.
+      - name: Configure
+        run: cmake -S . -B build -DEnableTests=OFF
+
+      - name: Check sasl-xoauth2-tool
+        run: |
+          python3 -m py_compile build/scripts/sasl-xoauth2-tool
+          python3 build/scripts/sasl-xoauth2-tool --help
+          python3 build/scripts/sasl-xoauth2-tool refresh-token --help > /dev/null
+
+      - name: Check CA certificate script
+        run: shellcheck scripts/postfix-sasl-xoauth2-update-ca-certs

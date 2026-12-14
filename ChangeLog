@@ -30,6 +30,10 @@ sasl-xoauth2 (0.30) unstable; urgency=medium
   Other:
   * CA certificate script: stop on unset variables (set -eu).
   * Tests: no leaks or leftover files; small cleanups.
+  * GitHub Actions: build and tests (also with AddressSanitizer and
+    UndefinedBehaviorSanitizer, and as root) for every push and pull
+    request, CodeQL security analysis, and releases with a source tarball
+    for version tags; Dependabot keeps the actions up to date.
 
  -- Florian Lamml <info@florian-lamml.de>  Mon, 14 Dec 2026 12:00:00 +0100
 
