@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace sasl_xoauth2 {
 
@@ -121,7 +122,7 @@ std::string FormUrlEncode(const std::string &value) {
 }
 
 void SetHttpInterceptForTesting(HttpIntercept intercept) {
-  s_intercept = intercept;
+  s_intercept = std::move(intercept);
 }
 
 int HttpPost(HttpPostOptions options) {

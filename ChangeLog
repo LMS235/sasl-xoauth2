@@ -1,3 +1,42 @@
+sasl-xoauth2 (0.30) unstable; urgency=medium
+
+  Security:
+  * Do not use the client certificate from the configuration file through a
+    proxy or CA set in a token file (an intercepted client assertion is
+    valid at the real endpoint); such a token file needs its own
+    client_certificate_file. A different token_endpoint alone is still
+    fine: each client assertion is bound to its endpoint.
+  * Ignore implausible expiry times in token files (negative, or more than
+    7 days ahead) and request a new token instead; a negative one caused an
+    integer overflow, one far ahead kept a rejected token in use.
+  * Run as root, test-config (and so refresh-token and test-token-refresh)
+    acts as the owner of the token file in a token directory only root can
+    change, and refuses root-owned token directories and token files that
+    others can write to.
+  * The plugin's logging never terminates the mail system's process.
+  * sasl-xoauth2-tool does not overwrite token files that have other hard
+    links.
+
+  Upgrading from 0.29:
+  * A token file that sets its own proxy, ca_bundle_file or ca_certs_dir
+    and uses the client_certificate_file from /etc/sasl-xoauth2.conf now
+    fails; set client_certificate_file (and client_private_key_file) in
+    the token file. Token files written by 'get-token --certificate'
+    already do. test-token-refresh reports such files.
+  * refresh-token run as root fails (exit status 2) for a root-owned token
+    directory or token file that others can write to; give the directory
+    to the mail system's user (see the README) or run it as that user.
+
+  Other:
+  * CA certificate script: stop on unset variables (set -eu).
+  * Tests: no leaks or leftover files; small cleanups.
+  * GitHub Actions: build and tests (also with AddressSanitizer and
+    UndefinedBehaviorSanitizer, and as root) for every push and pull
+    request, CodeQL security analysis, and releases with a source tarball
+    for version tags; Dependabot keeps the actions up to date.
+
+ -- Florian Lamml <info@florian-lamml.de>  Mon, 14 Dec 2026 12:00:00 +0100
+
 sasl-xoauth2 (0.29) unstable; urgency=medium
 
   Security:

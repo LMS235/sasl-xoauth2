@@ -623,7 +623,7 @@ If you see an error message similar to the following, you may need to copy over
 root CA certificates for the TLS handshake to work within sasl-xoauth2:
 
 ```
-[sasl-xoauth2] auth failed (sasl-xoauth2 0.29): token request for /etc/tokens/... to https://... failed: error setting certificate file: /etc/ssl/certs/ca-certificates.crt
+[sasl-xoauth2] auth failed (sasl-xoauth2 0.30): token request for /etc/tokens/... to https://... failed: error setting certificate file: /etc/ssl/certs/ca-certificates.crt
 ```
 
 To copy certificates manually, assuming the Postfix root is
@@ -1304,7 +1304,7 @@ Next, test your token file:
 ```
 $ sudo -u postfix sasl-xoauth2-tool test-token-refresh ./bad-token.json
 Config check passed.
-auth failed (sasl-xoauth2 0.29):
+auth failed (sasl-xoauth2 0.30):
   2026-10-20 09:18:59: TokenStore::Read: file=./bad-token.json
   2026-10-20 09:18:59: TokenStore::Read: grant_type=refresh_token, refresh=<redacted, 103 bytes>, access=<redacted, 215 bytes>, user=
   2026-10-20 09:18:59: TokenStore::Refresh: attempt 1
@@ -1339,9 +1339,9 @@ Installations](#removing-older-installations)):
 
 ```
 $ sasl-xoauth2-tool --version
-sasl-xoauth2-tool 0.29 (/usr/bin/sasl-xoauth2-tool)
-test-config       0.29 (/usr/lib/x86_64-linux-gnu/sasl-xoauth2/test-config)
-plugin            0.29 (/usr/lib/x86_64-linux-gnu/sasl2/libsasl-xoauth2.so)
+sasl-xoauth2-tool 0.30 (/usr/bin/sasl-xoauth2-tool)
+test-config       0.30 (/usr/lib/x86_64-linux-gnu/sasl-xoauth2/test-config)
+plugin            0.30 (/usr/lib/x86_64-linux-gnu/sasl2/libsasl-xoauth2.so)
 configuration     /etc/sasl-xoauth2.conf
 ```
 
@@ -1387,7 +1387,14 @@ A token file that sets a different `token_endpoint`, `proxy`, `ca_bundle_file`
 or `ca_certs_dir` than `/etc/sasl-xoauth2.conf` must also set its own
 `client_secret` (empty for public clients) or use a certificate: sasl-xoauth2
 does not send the client secret from the configuration file anywhere else
-than the configuration says.
+than the configuration says. Likewise, a token file that sets a different
+`proxy`, `ca_bundle_file` or `ca_certs_dir` must set its own
+`client_certificate_file` to use a certificate; the one from the configuration
+file is not used there (a different `token_endpoint` alone is fine: each
+client assertion is bound to its endpoint).
+
+An `expiry` in a token file that is negative or more than 7 days ahead is
+ignored, and a new token is requested.
 
 ## Running in Production
 
@@ -1468,8 +1475,11 @@ token is still valid. Run once a day, it
 
 Run as root, it switches to the owner of the token directory (normally
 `postfix`) before touching any token file, so files keep their owner and a
-root-run refresh cannot be tricked by links planted in the directory. Running
-it as the Postfix user directly, as below, is preferable. A systemd timer,
+root-run refresh cannot be tricked by links planted in the directory. In a
+directory only root can change, it switches to the owner of the token file
+instead; it refuses root-owned directories and token files that other users
+can write to. Running it as the Postfix user directly, as below, is
+preferable. A systemd timer,
 with the same file system restrictions as Postfix on Ubuntu 26.04:
 
 ```
@@ -1552,7 +1562,7 @@ Tokens and secrets are always redacted; user names, token file paths, token
 endpoints and the provider's error responses are logged (with control
 characters escaped and long responses cut, so they cannot forge or flood log
 lines). Every failure message names the plugin version, e.g. `[sasl-xoauth2]
-auth failed (sasl-xoauth2 0.29): token request for /etc/tokens/relay@contoso.com
+auth failed (sasl-xoauth2 0.30): token request for /etc/tokens/relay@contoso.com
 to https://login.microsoftonline.com/... failed: HTTP 400 invalid_grant: ...`.
 Independently of these settings, sasl-xoauth2 logs an error when it obtained a
 new token but could not store it in the token file. The recommended

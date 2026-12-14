@@ -1,6 +1,6 @@
 #!/bin/sh
 
-set -e
+set -eu
 
 if [ ! -d /var/spool/postfix ]; then
     echo "Postfix chroot not found, skipping copying CA certs"

@@ -87,7 +87,10 @@ void PrintUsage(const std::string &base_name) {
       "  -V, -v, --version    print the version and exit\n"
       "  -h, --help           print this help and exit\n\n"
       "Run as root, it acts as the owner of the token file's directory\n"
-      "(normally the mail system's user) once the configuration is read.\n\n"
+      "(normally the mail system's user) once the configuration is read;\n"
+      "in a directory only root can change, as the owner of the token\n"
+      "file. It refuses root-owned directories and token files that\n"
+      "others can write to.\n\n"
       "Exit status: 0 on success, 1 on a transient failure (e.g. network\n"
       "problem or provider outage), 2 on a failure that needs action\n"
       "(e.g. invalid configuration, rejected token, unwritable token\n"
@@ -111,12 +114,16 @@ Options ParseCommandLine(int argc, char **argv) {
   return parsed_options;
 }
 
+std::string DirectoryOf(const std::string &path) {
+  std::vector<char> buf(path.begin(), path.end());
+  buf.push_back('\0');
+  return dirname(buf.data());
+}
+
 // The plugin replaces the token file by writing a new file next to it and
 // takes a lock file there, so the directory must be writable.
 bool CheckTokenDirectoryWritable(const std::string &token_path) {
-  std::vector<char> buf(token_path.begin(), token_path.end());
-  buf.push_back('\0');
-  const std::string dir = dirname(buf.data());
+  const std::string dir = DirectoryOf(token_path);
   if (access(dir.c_str(), W_OK) == 0) return true;
   printf(
       "Token directory %s is not writable for this user (%s); sasl-xoauth2 "
@@ -126,21 +133,53 @@ bool CheckTokenDirectoryWritable(const std::string &token_path) {
   return false;
 }
 
-// Run as root (e.g. from a timer) on a token directory that belongs to
-// another user (normally the mail system's), become that user before
-// touching anything in it: whoever can write there could otherwise plant
-// links that make root read, block on, or hand over other files.
-bool DropPrivilegesToTokenDirectoryOwner(const std::string &token_path) {
-  if (geteuid() != 0) return true;
-  std::vector<char> buf(token_path.begin(), token_path.end());
-  buf.push_back('\0');
-  const std::string dir = dirname(buf.data());
-  struct stat st = {};
-  if (stat(dir.c_str(), &st) != 0 || st.st_uid == 0) return true;
+// Whether users other than the owner (and root) may change |st|'s file.
+bool WritableByOthers(const struct stat &st) {
+  return (st.st_mode & S_IWOTH) || ((st.st_mode & S_IWGRP) && st.st_gid != 0);
+}
+
+bool SwitchToOwnerOf(const struct stat &st, const std::string &path) {
   if (setgroups(0, nullptr) != 0 || setgid(st.st_gid) != 0 ||
       setuid(st.st_uid) != 0 || setuid(0) == 0) {
     printf("Unable to switch to the owner (uid %u) of %s: %s\n",
-           static_cast<unsigned>(st.st_uid), dir.c_str(), strerror(errno));
+           static_cast<unsigned>(st.st_uid), path.c_str(), strerror(errno));
+    return false;
+  }
+  return true;
+}
+
+// Run as root (e.g. from a timer), act as the user who can change the token
+// file, normally the mail system's: root must not work on files that another
+// user controls. Through links planted in the token directory, that user
+// could make root read, block on, or hand over other files, and the token
+// file's settings (e.g. its key and CA files) would be read with root's
+// rights. So become the owner of the token directory, or, in a directory only
+// root can change, the owner of the token file. A root-owned directory that
+// others can change has no such user: refuse it.
+bool DropPrivilegesForTokenFile(const std::string &token_path) {
+  if (geteuid() != 0) return true;
+  const std::string dir = DirectoryOf(token_path);
+  struct stat dir_st = {};
+  // Without the directory, there is no token file to read either.
+  if (stat(dir.c_str(), &dir_st) != 0) return true;
+  if (dir_st.st_uid != 0) return SwitchToOwnerOf(dir_st, dir);
+  if (WritableByOthers(dir_st)) {
+    printf(
+        "Token directory %s belongs to root but others can write to it; not "
+        "using it as root. Give it to the mail system's user (mode 0700), or "
+        "run this as that user.\n",
+        dir.c_str());
+    return false;
+  }
+  struct stat file_st = {};
+  if (stat(token_path.c_str(), &file_st) != 0) return true;
+  if (file_st.st_uid != 0) return SwitchToOwnerOf(file_st, token_path);
+  if (WritableByOthers(file_st)) {
+    printf(
+        "Token file %s belongs to root but others can write to it; not using "
+        "it as root. Give it to the mail system's user (mode 0600), or run "
+        "this as that user.\n",
+        token_path.c_str());
     return false;
   }
   return true;
@@ -160,8 +199,7 @@ int main(int argc, char **argv) {
 
   if (!options.token_path.empty()) {
     // The configuration has been read (it may be readable by root only).
-    if (!DropPrivilegesToTokenDirectoryOwner(options.token_path))
-      return kExitPermanent;
+    if (!DropPrivilegesForTokenFile(options.token_path)) return kExitPermanent;
     auto logger = sasl_xoauth2::Log::Create(
         sasl_xoauth2::Log::OPTIONS_FULL_TRACE_ON_FAILURE,
         sasl_xoauth2::Log::TARGET_STDERR);

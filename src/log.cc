@@ -77,7 +77,9 @@ std::unique_ptr<LogImpl> CreateLogImpl(Log::Target target) {
     case Log::TARGET_STDERR:
       return std::make_unique<StdErrLogger>();
     default:
-      exit(1);
+      // Not reached (Create() resolves TARGET_DEFAULT). Never terminate the
+      // host process from inside the plugin.
+      return std::make_unique<NoOpLogger>();
   };
 }
 
@@ -144,21 +146,21 @@ void Log::Write(const char *fmt, ...) {
   if (discard_) return;
   va_list args;
   va_start(args, fmt);
-  std::string line = FormatV(fmt, args);
+  const std::string line = FormatV(fmt, args);
   va_end(args);
-  WriteLine(std::move(line), /*is_error=*/false);
+  WriteLine(line, /*is_error=*/false);
 }
 
 void Log::Error(const char *fmt, ...) {
   if (discard_) return;
   va_list args;
   va_start(args, fmt);
-  std::string line = FormatV(fmt, args);
+  const std::string line = FormatV(fmt, args);
   va_end(args);
-  WriteLine(std::move(line), /*is_error=*/true);
+  WriteLine(line, /*is_error=*/true);
 }
 
-void Log::WriteLine(std::string line, bool is_error) {
+void Log::WriteLine(const std::string &line, bool is_error) {
   if (is_error) error_summary_ = line;
   if (options_ & OPTIONS_IMMEDIATE) {
     impl_->WriteLine(line);
