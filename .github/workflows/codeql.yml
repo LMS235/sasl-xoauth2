@@ -34,6 +34,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # CodeQL only extracts files ending in .py; the tool is a CMake template
+      # (scripts/sasl-xoauth2-tool.in, valid Python as is). The copy keeps its
+      # line numbers.
+      - name: Make sasl-xoauth2-tool visible to CodeQL
+        if: matrix.language == 'python'
+        run: cp scripts/sasl-xoauth2-tool.in scripts/sasl-xoauth2-tool.in.py
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
