@@ -123,6 +123,38 @@ Continue with [Configuration](#configuration).
 To build without the test program, add `-DEnableTests=OFF` to the first
 `cmake` command (and skip `ctest`).
 
+### Debian 13
+
+This was tested on Debian 13 (GCC 14.2, CMake 3.31, libcurl 8.14, Cyrus SASL
+2.1.28, Postfix 3.10, Python 3.13). The packages and the build, test and
+install steps are the same as for [Ubuntu 26.04 LTS](#ubuntu-2604-lts); all
+packages listed there, including `python3-msal` and
+`python3-argparse-manpage`, are available. The differences:
+
+- **chroot:** Postfix's `smtp` service runs chrooted (`y` in `master.cf`, see
+  [A Note on chroot](#a-note-on-chroot)). Token files therefore go to
+  `/var/spool/postfix/etc/tokens` (the path in `/etc/postfix/sasl_passwd`
+  stays `/etc/tokens/...`), and the CA certificates must be copied into the
+  chroot: install the `update-ca-certificates` hook as shown above. The
+  `ReadWritePaths` drop-in from [A Note on Ubuntu
+  26.04](#a-note-on-ubuntu-2604) is not needed.
+- **`postfix check`** warns `not owned by root:
+  /var/spool/postfix/etc/tokens` (and for each file in it). This is expected:
+  the token directory must belong to the Postfix user (see [A Note on Token
+  File Permissions](#a-note-on-token-file-permissions)); do not change it.
+- **sudo** is not installed on a minimal Debian. Run the commands as root, and
+  `runuser -u postfix -- COMMAND` instead of `sudo -u postfix COMMAND`.
+- **Logs:** without rsyslog (not installed by default), there is no
+  `/var/log/mail.log`; use `journalctl` (see [Searching the
+  Logs](#searching-the-logs)).
+
+If Postfix is installed together with the build dependencies, its
+configuration dialog asks for the type of mail configuration. For a host that
+only sends its own mail through Microsoft 365, "Satellite system" with the
+relay host `[smtp.office365.com]:587` fits: Postfix then listens on the
+loopback interface only (`inet_interfaces = loopback-only`). Then continue
+with [Configuration](#configuration).
+
 ### Updating an Existing Installation
 
 An update rebuilds the plugin from the newer sources and installs it over the
@@ -376,7 +408,7 @@ they are no longer needed (they contain credentials).
 ### Other Distributions
 
 The same steps should work on other distributions with the equivalent
-packages, but only Ubuntu 26.04 has been tested. Package names may differ
+packages, but only Ubuntu 26.04 and Debian 13 have been tested. Package names may differ
 (e.g. `python3-argparse-manpage` is not available everywhere; without it, only
 the man page of `sasl-xoauth2-tool` is missing). CMake 3.13 or later is
 required; `ctest --test-dir build` needs CMake 3.20 (with older versions, run
@@ -567,7 +599,8 @@ attempt to read from `/var/spool/postfix/etc/tokens/username@domain.com`.
 
 Whether chroot is enabled by default depends on the distribution and its
 version; on Ubuntu 26.04, for example, the `smtp` service is *not* chrooted
-(`n` in the chroot column), so the token path is used as is.
+(`n` in the chroot column), so the token path is used as is. On Debian 13, it
+is chrooted (`y`); see [Debian 13](#debian-13).
 
 #### A Note on Token File Permissions
 
@@ -802,7 +835,11 @@ work/school accounts. Token requests go to
 `https://login.microsoftonline.com/TENANT/oauth2/v2.0/token`, where `TENANT` is
 the tenant ID (or the tenant's domain, e.g. `contoso.onmicrosoft.com`) for
 work/school accounts, or `consumers` for personal accounts. `common` and
-`organizations` also work for Way A, but a specific tenant is preferable. See
+`organizations` also work for Way A, but a specific tenant is preferable. For
+an application registered for "Accounts in this organizational directory only"
+(as in A1), signing in with `get-token --tenant=organizations` (or `common`)
+fails with `AADSTS50059: No tenant-identifying information found`; use the
+tenant ID or one of the tenant's verified domains instead (`--tenant=contoso.com`). See
 [Microsoft's endpoint
 documentation](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols#endpoints).
 
@@ -1238,6 +1275,7 @@ it, with a hint, when a token request fails (see [Debugging](#debugging)).
 | `invalid_client` (e.g. AADSTS7000215, AADSTS7000222) | Wrong or expired client secret. For the device flow (public client), `client_secret` must be empty. |
 | `invalid_client`, AADSTS700027 | Way B with a certificate: the certificate is not (or no longer) registered for the application, or has expired. Upload it again (B1). |
 | `client certificate: ...` (no request sent) | Way B: the certificate or key file cannot be read by the Postfix user, is not PEM, the key is not RSA, is protected with a passphrase, or does not belong to the certificate. |
+| AADSTS50059 when signing in with `get-token` | `--tenant=organizations` or `common` for an application that only accepts accounts of its own directory: use the tenant ID or domain (see [Common Prerequisites](#common-prerequisites)). |
 | `unauthorized_client`, AADSTS700016 | The application ID is unknown in this tenant: check `client_id` and the tenant in `token_endpoint`. |
 | AADSTS65001 | Consent is missing: grant (admin) consent for the permission. |
 | `535 5.7.139 ... SmtpClientAuthentication is disabled` | SMTP AUTH is disabled for the mailbox or tenant; see [Common Prerequisites](#common-prerequisites). |
@@ -1409,6 +1447,8 @@ ignored, and a new token is requested.
 - **Ubuntu 26.04:** the `ReadWritePaths=-/etc/tokens` drop-in for Postfix, and
   the check that Postfix can write there; see [A Note on Ubuntu
   26.04](#a-note-on-ubuntu-2604).
+- **Debian 13 (chroot):** token files below `/var/spool/postfix/etc/tokens`
+  and the CA certificates hook; see [Debian 13](#debian-13).
 - **Daily token refresh** (systemd timer or cron); see [Daily Token
   Refresh](#daily-token-refresh).
 - **Monitoring** of the refresh, the mail log and the mail queue; see
