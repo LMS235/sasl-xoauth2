@@ -1,3 +1,27 @@
+sasl-xoauth2 (0.31) unstable; urgency=medium
+
+  Fixes:
+  * CA certificate script: copy only ca-certificates.crt into the Postfix
+    chroot, atomically. A copy of all of /etc/ssl/certs made Debian's and
+    Ubuntu's Postfix start script (Postfix 3.9 and later) delete
+    etc/ssl/certs in the chroot at the next Postfix start; token requests
+    then failed with "error setting certificate file" once the current
+    access token expired.
+
+  Upgrading from 0.30:
+  * Only with a chrooted smtp service: install the new CA certificate
+    script, set chroot_extra_files="etc/ssl/certs/ca-certificates.crt" in
+    /etc/default/postfix, and remove the other certificates from the
+    chroot (see "Upgrading to 0.31" in the README).
+
+  Other:
+  * contrib/checkmk/sasl_xoauth2: Checkmk local check that reports the
+    state of mail delivery through sasl-xoauth2 in one service, with
+    metrics.
+  * README: CA bundle in the chroot (chroot_extra_files), Checkmk check.
+
+ -- Florian Lamml <info@florian-lamml.de>  Wed, 16 Dec 2026 12:00:00 +0100
+
 sasl-xoauth2 (0.30) unstable; urgency=medium
 
   Security:

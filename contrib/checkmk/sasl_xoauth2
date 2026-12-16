@@ -1,0 +1,247 @@
+#!/bin/bash
+#
+# Checkmk local check for Postfix with sasl-xoauth2.
+#
+# Reports one service (default name "XOAUTH2 Mail") with the worst state of
+# these checks; the details list each of them:
+#
+#   Postfix         Postfix is running
+#   Config          sasl-xoauth2-tool test-config
+#   Token <file>    sasl-xoauth2-tool test-token-refresh, for each token file
+#   Daily refresh   last run of sasl-xoauth2-refresh.service (if installed)
+#   Chroot CA       CA bundle inside the Postfix chroot (chrooted smtp only)
+#   Mail log        authentication errors in the mail log
+#   Mail queue      deferred mail
+#
+# Metrics: deferred mails, age of the oldest deferred mail, authentication
+# errors, and the time the token requests took.
+#
+# Install as root into a subdirectory of the agent's local check directory
+# named after the interval in seconds, e.g. every 15 minutes:
+#
+#   install -m 755 sasl_xoauth2 /usr/lib/check_mk_agent/local/900/sasl_xoauth2
+#
+# Each run requests a new token from the provider for every token file, so do
+# not run it every minute. See "Monitoring" in the README.
+
+set -uo pipefail    # no -e: every check handles its own errors
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+
+# --- Settings: change them here, or set them in the environment ------------
+SERVICE_NAME="${SERVICE_NAME:-XOAUTH2 Mail}"
+# Token files to test, separated by spaces, as named in sasl_passwd (i.e.
+# without the chroot prefix). Empty: all files in smtp_sasl_password_maps.
+TOKEN_FILES="${TOKEN_FILES:-}"
+# Whether the smtp service runs chrooted: auto (from master.cf), yes or no.
+CHROOT="${CHROOT:-auto}"
+# Minutes of mail log to search; should cover the interval of this check.
+LOG_WINDOW_MIN="${LOG_WINDOW_MIN:-16}"
+# Deferred mail older than these many minutes is WARN / CRIT.
+QUEUE_WARN_MIN="${QUEUE_WARN_MIN:-0}"
+QUEUE_CRIT_MIN="${QUEUE_CRIT_MIN:-30}"
+REFRESH_UNIT="${REFRESH_UNIT:-sasl-xoauth2-refresh.service}"
+CONFIG_FILE="${CONFIG_FILE:-/etc/sasl-xoauth2.conf}"
+CA_BUNDLE="${CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}"
+# ---------------------------------------------------------------------------
+
+worst=0
+problems=()
+details=()
+metrics=()
+
+oneline() {
+    printf '%s' "$1" | tr -s '\r\n\t' '   ' | cut -c1-300
+}
+
+# add STATE TEXT: record the result of one check.
+add() {
+    local state="$1" text marker=""
+    text=$(oneline "$2")
+    case "$state" in
+        1) marker=" (!)" ;;
+        2) marker=" (!!)" ;;
+    esac
+    if [ "$state" -gt "$worst" ]; then
+        worst="$state"
+    fi
+    details+=("$text$marker")
+    if [ "$state" -ne 0 ]; then
+        problems+=("$text$marker")
+    fi
+}
+
+pc() {
+    postconf -xh "$1" 2>/dev/null
+}
+
+# tool LABEL ARGS...: run sasl-xoauth2-tool as the Postfix user. Exit status
+# 1 means a transient problem (WARN), anything else but 0 needs action (CRIT).
+tool() {
+    local label="$1" out rc=0 state
+    shift
+    out=$(runuser -u "$mail_owner" -- sasl-xoauth2-tool "$@" 2>&1) || rc=$?
+    case "$rc" in
+        0) state=0 ;;
+        1) state=1 ;;
+        *) state=2 ;;
+    esac
+    out=$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 1)
+    add "$state" "$label: ${out:-no output (exit status $rc)}"
+}
+
+now_ms() {
+    date +%s%3N
+}
+
+# --- Postfix ---------------------------------------------------------------
+if postfix status >/dev/null 2>&1; then
+    add 0 "Postfix: running"
+else
+    add 2 "Postfix: not running"
+fi
+
+queue_dir=$(pc queue_directory)
+mail_owner=$(pc mail_owner)
+config_dir=$(pc config_directory)
+syslog_name=$(pc syslog_name)
+: "${queue_dir:=/var/spool/postfix}" "${mail_owner:=postfix}"
+: "${config_dir:=/etc/postfix}" "${syslog_name:=postfix}"
+
+if [ "$CHROOT" = auto ]; then
+    # Column 5 of master.cf; "-" means no chroot since Postfix 3.0.
+    if awk '$1 == "smtp" && $2 == "unix" && $5 ~ /^[yY]$/ { found = 1 }
+            END { exit !found }' "$config_dir/master.cf" 2>/dev/null; then
+        CHROOT=yes
+    else
+        CHROOT=no
+    fi
+fi
+prefix=""
+if [ "$CHROOT" = yes ]; then
+    prefix="$queue_dir"
+fi
+
+# --- Configuration ---------------------------------------------------------
+tool "Config" test-config
+
+# --- Token files -----------------------------------------------------------
+if [ -z "$TOKEN_FILES" ]; then
+    # Values in sasl_passwd are "user:/path/to/token/file" for sasl-xoauth2.
+    # Only maps with a text source file (hash, lmdb, cdb, btree, texthash)
+    # can be read; for others, set TOKEN_FILES.
+    TOKEN_FILES=$(for map in $(pc smtp_sasl_password_maps | tr ',' ' '); do
+        source_file="${map#*:}"
+        if [ "$source_file" != "$map" ] && [ -f "$source_file" ]; then
+            awk '!/^[[:space:]]*(#|$)/ && !/^[[:space:]]/ { print $2 }' "$source_file"
+        fi
+    done | sed -n 's|^[^:]*:\(/.*\)$|\1|p' | sort -u | tr '\n' ' ')
+fi
+
+token_ms=0
+if [ -z "${TOKEN_FILES// /}" ]; then
+    add 1 "Token: no token files found in smtp_sasl_password_maps (set TOKEN_FILES)"
+else
+    for token_file in $TOKEN_FILES; do
+        start=$(now_ms)
+        tool "Token ${token_file##*/}" test-token-refresh "$prefix$token_file"
+        elapsed=$(( $(now_ms) - start ))
+        if [ "$elapsed" -gt "$token_ms" ]; then
+            token_ms="$elapsed"
+        fi
+    done
+    metrics+=("token_request_time=$(awk -v ms="$token_ms" 'BEGIN { printf "%.3f", ms / 1000 }')")
+fi
+
+# --- Daily token refresh ---------------------------------------------------
+if systemctl cat "$REFRESH_UNIT" >/dev/null 2>&1; then
+    if systemctl is-failed --quiet "$REFRESH_UNIT"; then
+        add 2 "Daily refresh: last run of $REFRESH_UNIT failed, see journalctl -u $REFRESH_UNIT"
+    else
+        add 0 "Daily refresh: last run OK"
+    fi
+else
+    add 0 "Daily refresh: $REFRESH_UNIT not installed, not checked"
+fi
+
+# --- CA certificates inside the chroot -------------------------------------
+conf_value() {
+    python3 -I -c 'import json, sys
+print(json.load(open(sys.argv[1])).get(sys.argv[2]) or "")' "$CONFIG_FILE" "$1" 2>/dev/null
+}
+
+if [ "$CHROOT" = yes ]; then
+    ca_dir=$(conf_value ca_certs_dir)
+    ca_file=$(conf_value ca_bundle_file)
+    if [ -n "$ca_dir" ]; then
+        if [ -n "$(ls -A "$prefix$ca_dir" 2>/dev/null)" ]; then
+            add 0 "Chroot CA: $prefix$ca_dir present"
+        else
+            add 2 "Chroot CA: $prefix$ca_dir missing or empty, token requests from Postfix fail"
+        fi
+    else
+        ca_file="${ca_file:-$CA_BUNDLE}"
+        if [ ! -s "$prefix$ca_file" ]; then
+            add 2 "Chroot CA: $prefix$ca_file missing or empty, token requests from Postfix fail"
+        elif [ -s "$ca_file" ] && ! cmp -s "$ca_file" "$prefix$ca_file"; then
+            add 1 "Chroot CA: $prefix$ca_file differs from $ca_file (outdated copy)"
+        else
+            add 0 "Chroot CA: present and up to date"
+        fi
+    fi
+fi
+
+# --- Mail log --------------------------------------------------------------
+if command -v journalctl >/dev/null 2>&1; then
+    errors=$(journalctl -t "$syslog_name/smtp" --since "-${LOG_WINDOW_MIN}min" \
+                 --no-pager -o cat 2>/dev/null |
+             grep -E '\[sasl-xoauth2\] (auth failed|unable to update token file)|SASL authentication fail')
+    if [ -n "$errors" ]; then
+        count=$(printf '%s\n' "$errors" | wc -l)
+        last=$(printf '%s\n' "$errors" | tail -n 1)
+        add 2 "Mail log: $count authentication error(s) in the last $LOG_WINDOW_MIN min, last: $last"
+    else
+        count=0
+        add 0 "Mail log: no authentication errors in the last $LOG_WINDOW_MIN min"
+    fi
+    metrics+=("auth_errors=$count")
+else
+    add 0 "Mail log: journalctl not available, not checked"
+fi
+
+# --- Mail queue ------------------------------------------------------------
+if queue=$(postqueue -j 2>/dev/null | python3 -I -c 'import json, sys, time
+now = time.time()
+ages = [now - m["arrival_time"] for m in map(json.loads, sys.stdin)
+        if m.get("queue_name") == "deferred"]
+print(len(ages), int(max(ages)) if ages else 0)'); then
+    read -r qcount qage <<< "$queue"
+    qmin=$(( qage / 60 ))
+    if [ "$qcount" -eq 0 ]; then
+        add 0 "Mail queue: no deferred mail"
+    elif [ "$qmin" -ge "$QUEUE_CRIT_MIN" ]; then
+        add 2 "Mail queue: $qcount deferred mail(s), oldest $qmin min, see postqueue -p"
+    elif [ "$qmin" -ge "$QUEUE_WARN_MIN" ]; then
+        add 1 "Mail queue: $qcount deferred mail(s), oldest $qmin min, see postqueue -p"
+    else
+        add 0 "Mail queue: $qcount deferred mail(s), oldest $qmin min"
+    fi
+    metrics+=("deferred_mails=$qcount" "deferred_oldest=$qage")
+else
+    add 2 "Mail queue: cannot read the mail queue (postqueue -j)"
+fi
+
+# --- Output ----------------------------------------------------------------
+if [ "${#problems[@]}" -eq 0 ]; then
+    summary="All ${#details[@]} checks OK"
+else
+    summary=$(printf '%s, ' "${problems[@]}")
+    summary="${summary%, }"
+fi
+metric_field="-"
+if [ "${#metrics[@]}" -gt 0 ]; then
+    metric_field=$(IFS='|'; printf '%s' "${metrics[*]}")
+fi
+# A literal \n separates the summary from the details (long output).
+long=$(printf '\\n%s' "${details[@]}")
+printf '%s "%s" %s %s%s\n' "$worst" "$SERVICE_NAME" "$metric_field" "$summary" "$long"

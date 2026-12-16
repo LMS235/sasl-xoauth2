@@ -109,14 +109,22 @@ On Ubuntu 26.04, Postfix's `smtp` service does not run chrooted by default
 adjustment so that token files can be updated: see [A Note on Ubuntu
 26.04](#a-note-on-ubuntu-2604).
 
-Only if you enable the chroot: copy the CA certificates into it, and install
-the script that keeps them up to date as an `update-ca-certificates` hook (see
-[SSL/TLS Certificates](#ssltls-certificates)):
+Only if you enable the chroot: sasl-xoauth2 then requests tokens from inside
+the chroot and needs the CA bundle there. Let Postfix copy it at every start,
+and install the script that keeps it up to date as an `update-ca-certificates`
+hook (see [SSL/TLS Certificates](#ssltls-certificates)):
 
 ```
+$ echo 'chroot_extra_files="etc/ssl/certs/ca-certificates.crt"' | sudo tee -a /etc/default/postfix
 $ sudo install -m 755 scripts/postfix-sasl-xoauth2-update-ca-certs /etc/ca-certificates/update.d/
 $ sudo /etc/ca-certificates/update.d/postfix-sasl-xoauth2-update-ca-certs
+$ sudo systemctl restart postfix
+$ ls -l /var/spool/postfix/etc/ssl/certs/
 ```
+
+The `ls` must show `ca-certificates.crt` (and nothing else) after the restart.
+(If `/etc/default/postfix` already sets `chroot_extra_files`, add the file to
+that line instead.)
 
 Continue with [Configuration](#configuration).
 
@@ -134,8 +142,9 @@ packages listed there, including `python3-msal` and
 - **chroot:** Postfix's `smtp` service runs chrooted (`y` in `master.cf`, see
   [A Note on chroot](#a-note-on-chroot)). Token files therefore go to
   `/var/spool/postfix/etc/tokens` (the path in `/etc/postfix/sasl_passwd`
-  stays `/etc/tokens/...`), and the CA certificates must be copied into the
-  chroot: install the `update-ca-certificates` hook as shown above. The
+  stays `/etc/tokens/...`), and the CA bundle must be in the chroot: set
+  `chroot_extra_files` and install the `update-ca-certificates` hook as shown
+  above, and check it after a Postfix restart. The
   `ReadWritePaths` drop-in from [A Note on Ubuntu
   26.04](#a-note-on-ubuntu-2604) is not needed.
 - **`postfix check`** warns `not owned by root:
@@ -187,7 +196,8 @@ touched.
 
 1. Fetch the new version, and read what changed (new entries at the top of
    `ChangeLog`; check in particular whether any configuration changes are
-   needed, and, when coming from 0.28 or earlier, see [Upgrading to
+   needed, see [Upgrading to 0.31](#upgrading-to-031) with a chrooted `smtp`
+   service, and, when coming from 0.28 or earlier, [Upgrading to
    0.29](#upgrading-to-029)):
 
    ```
@@ -244,6 +254,31 @@ master` returns to the current version.
 If the build fails after an update with errors about the CMake cache (for
 example after a major Ubuntu upgrade), remove the build directory (`rm -rf
 build`) and repeat step 3.
+
+### Upgrading to 0.31
+
+Only with a chrooted `smtp` service (see [A Note on chroot](#a-note-on-chroot)):
+the CA certificate hook of earlier versions copied all of `/etc/ssl/certs`
+into the chroot. Debian's and Ubuntu's Postfix packages (Postfix 3.9 and
+later) remove `etc/ssl/certs` inside the chroot at every Postfix start when
+they find such a copy (they check for `GlobalSign_Root_CA.pem`), and token
+requests then fail with `error setting certificate file` -- not at once, but
+when the current access token expires. Install the new hook, let Postfix
+copy the bundle, and remove the other certificates from the chroot:
+
+```
+$ sudo install -m 755 scripts/postfix-sasl-xoauth2-update-ca-certs /etc/ca-certificates/update.d/
+$ sudo /etc/ca-certificates/update.d/postfix-sasl-xoauth2-update-ca-certs
+$ echo 'chroot_extra_files="etc/ssl/certs/ca-certificates.crt"' | sudo tee -a /etc/default/postfix
+$ sudo find /var/spool/postfix/etc/ssl/certs -mindepth 1 ! -name ca-certificates.crt -delete
+$ sudo systemctl restart postfix
+$ ls -l /var/spool/postfix/etc/ssl/certs/
+```
+
+The `ls` must show only `ca-certificates.crt` after the restart. (If
+`/etc/default/postfix` already sets `chroot_extra_files`, add the file to that
+line instead. Leave out the `find` if `smtp_tls_CApath` points to
+`/etc/ssl/certs`: Postfix then copies its own certificates there.)
 
 ### Upgrading to 0.29
 
@@ -328,14 +363,8 @@ upgrading from 0.28 or earlier, in addition to the steps above:
    directory is not writable. Replace periodic `test-token-refresh` checks by
    the [daily refresh](#daily-token-refresh), which also keeps unused refresh
    tokens alive.
-1. **With chroot:** `cmake --install` does not update the CA certificate hook.
-   Install the new script again and run it (it now also removes certificates
-   that are gone from the system):
-
-   ```
-   $ sudo install -m 755 scripts/postfix-sasl-xoauth2-update-ca-certs /etc/ca-certificates/update.d/
-   $ sudo /etc/ca-certificates/update.d/postfix-sasl-xoauth2-update-ca-certs
-   ```
+1. **With chroot:** `cmake --install` does not update the CA certificate hook;
+   see [Upgrading to 0.31](#upgrading-to-031).
 1. **Optionally, for Way B:** switch from a client secret to a certificate
    (see [Way B](#way-b-app-only-access-with-client-credentials)).
 
@@ -656,7 +685,7 @@ If you see an error message similar to the following, you may need to copy over
 root CA certificates for the TLS handshake to work within sasl-xoauth2:
 
 ```
-[sasl-xoauth2] auth failed (sasl-xoauth2 0.30): token request for /etc/tokens/... to https://... failed: error setting certificate file: /etc/ssl/certs/ca-certificates.crt
+[sasl-xoauth2] auth failed (sasl-xoauth2 0.31): token request for /etc/tokens/... to https://... failed: error setting certificate file: /etc/ssl/certs/ca-certificates.crt
 ```
 
 To copy certificates manually, assuming the Postfix root is
@@ -667,13 +696,26 @@ $ sudo mkdir -p /var/spool/postfix/etc/ssl/certs
 $ sudo cp /etc/ssl/certs/ca-certificates.crt /var/spool/postfix/etc/ssl/certs/ca-certificates.crt
 ```
 
-sasl-xoauth2 includes a script,
-`scripts/postfix-sasl-xoauth2-update-ca-certs`, that copies the certificates
-into the chroot. Installed as a hook in `/etc/ca-certificates/update.d/` (see
+Postfix itself reads its CA file before it enters the chroot; sasl-xoauth2
+requests tokens from inside the chroot and needs its own copy there. On Debian
+and Ubuntu, let Postfix copy the bundle at every start with
+`chroot_extra_files="etc/ssl/certs/ca-certificates.crt"` in
+`/etc/default/postfix`. sasl-xoauth2 also includes a script,
+`scripts/postfix-sasl-xoauth2-update-ca-certs`, that copies the bundle into
+the chroot. Installed as a hook in `/etc/ca-certificates/update.d/` (see
 [Ubuntu 26.04 LTS](#ubuntu-2604-lts) under Building from Source), it is run by
-`update-ca-certificates` whenever the system certificates change. The script
-replaces the chroot copy as a whole, so certificates removed from the system
-are removed from the chroot too.
+`update-ca-certificates` whenever the system certificates change, so the copy
+is also current between Postfix restarts. It replaces `ca-certificates.crt`
+atomically and copies nothing else: Debian's and Ubuntu's Postfix start script
+deletes `etc/ssl/certs` in the chroot when it finds other certificates there
+(see [Upgrading to 0.31](#upgrading-to-031)). Check after a Postfix restart
+that the file is still there (`ls -l /var/spool/postfix/etc/ssl/certs/`).
+
+A missing CA bundle in the chroot does not show at once: Postfix uses the
+stored access token until it expires (usually within an hour), and only the
+next token request fails. `sasl-xoauth2-tool test-token-refresh` and the
+daily refresh run outside the chroot and do not notice it; the [Checkmk
+check](#monitoring) does.
 
 Token endpoints must use `https://`; sasl-xoauth2 does not send credentials over
 plain HTTP and does not follow redirects. Requests time out after 10 seconds
@@ -1342,7 +1384,7 @@ Next, test your token file:
 ```
 $ sudo -u postfix sasl-xoauth2-tool test-token-refresh ./bad-token.json
 Config check passed.
-auth failed (sasl-xoauth2 0.30):
+auth failed (sasl-xoauth2 0.31):
   2026-10-20 09:18:59: TokenStore::Read: file=./bad-token.json
   2026-10-20 09:18:59: TokenStore::Read: grant_type=refresh_token, refresh=<redacted, 103 bytes>, access=<redacted, 215 bytes>, user=
   2026-10-20 09:18:59: TokenStore::Refresh: attempt 1
@@ -1377,9 +1419,9 @@ Installations](#removing-older-installations)):
 
 ```
 $ sasl-xoauth2-tool --version
-sasl-xoauth2-tool 0.30 (/usr/bin/sasl-xoauth2-tool)
-test-config       0.30 (/usr/lib/x86_64-linux-gnu/sasl-xoauth2/test-config)
-plugin            0.30 (/usr/lib/x86_64-linux-gnu/sasl2/libsasl-xoauth2.so)
+sasl-xoauth2-tool 0.31 (/usr/bin/sasl-xoauth2-tool)
+test-config       0.31 (/usr/lib/x86_64-linux-gnu/sasl-xoauth2/test-config)
+plugin            0.31 (/usr/lib/x86_64-linux-gnu/sasl2/libsasl-xoauth2.so)
 configuration     /etc/sasl-xoauth2.conf
 ```
 
@@ -1447,8 +1489,9 @@ ignored, and a new token is requested.
 - **Ubuntu 26.04:** the `ReadWritePaths=-/etc/tokens` drop-in for Postfix, and
   the check that Postfix can write there; see [A Note on Ubuntu
   26.04](#a-note-on-ubuntu-2604).
-- **Debian 13 (chroot):** token files below `/var/spool/postfix/etc/tokens`
-  and the CA certificates hook; see [Debian 13](#debian-13).
+- **Debian 13 (chroot):** token files below `/var/spool/postfix/etc/tokens`,
+  `chroot_extra_files` for the CA bundle and the CA certificates hook, checked
+  after a Postfix restart; see [Debian 13](#debian-13).
 - **Daily token refresh** (systemd timer or cron); see [Daily Token
   Refresh](#daily-token-refresh).
 - **Monitoring** of the refresh, the mail log and the mail queue; see
@@ -1499,6 +1542,38 @@ parallel deliveries share a single token request.
   (`journalctl`) instead.
 - **Queue:** alert on deferred mail (e.g. `postqueue -j`, or the number of
   files in `/var/spool/postfix/deferred`).
+- **Chroot:** with a chrooted `smtp` service, check that the CA bundle is
+  inside the chroot (see [SSL/TLS Certificates](#ssltls-certificates)).
+
+For Checkmk, `contrib/checkmk/sasl_xoauth2` is a local check that does all of
+this in one service (`XOAUTH2 Mail`): Postfix running, `test-config`,
+`test-token-refresh` for each token file in `smtp_sasl_password_maps`, the
+last run of the daily refresh, the CA bundle in the chroot, authentication
+errors in the mail log and deferred mail. The service takes the worst state of
+these checks, its details list each of them, and it reports the number and age
+of deferred mails, the authentication errors and the time of the token
+requests as metrics. Install it in a subdirectory named after the interval in
+seconds, so that the agent runs it every 15 minutes instead of at every query
+(each run requests a token from the provider):
+
+```
+$ sudo install -m 755 contrib/checkmk/sasl_xoauth2 /usr/lib/check_mk_agent/local/900/sasl_xoauth2
+$ sudo /usr/lib/check_mk_agent/local/900/sasl_xoauth2
+0 "XOAUTH2 Mail" token_request_time=0.412|auth_errors=0|deferred_mails=0|deferred_oldest=0 All 7 checks OK\nPostfix: running\n...
+```
+
+Then run a service discovery for the host. The service name, the token files,
+the thresholds for deferred mail (WARN at once, CRIT after 30 minutes) and the
+other settings are at the top of the script. The mail log is read with
+`journalctl`; if Postfix writes its own log file (`maillog_file`), only the
+plugin's messages are found. To see that it alerts, move the CA bundle in the
+chroot away for a moment, or log a test message:
+
+```
+$ sudo logger -t postfix/smtp '[sasl-xoauth2] auth failed (test)'
+$ sudo /usr/lib/check_mk_agent/local/900/sasl_xoauth2
+2 "XOAUTH2 Mail" ... Mail log: 1 authentication error(s) in the last 16 min, ...
+```
 
 ### Daily Token Refresh
 
@@ -1602,7 +1677,7 @@ Tokens and secrets are always redacted; user names, token file paths, token
 endpoints and the provider's error responses are logged (with control
 characters escaped and long responses cut, so they cannot forge or flood log
 lines). Every failure message names the plugin version, e.g. `[sasl-xoauth2]
-auth failed (sasl-xoauth2 0.30): token request for /etc/tokens/relay@contoso.com
+auth failed (sasl-xoauth2 0.31): token request for /etc/tokens/relay@contoso.com
 to https://login.microsoftonline.com/... failed: HTTP 400 invalid_grant: ...`.
 Independently of these settings, sasl-xoauth2 logs an error when it obtained a
 new token but could not store it in the token file. The recommended
