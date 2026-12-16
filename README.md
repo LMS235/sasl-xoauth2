@@ -6,7 +6,19 @@ This is not an officially supported Google or Microsoft product, nor a product
 of any other mail or identity provider, and it is not affiliated with or
 endorsed by any of them. It is provided "as is", without any warranty and
 without any claim to completeness (see the Apache License 2.0 in
-[COPYING](COPYING)).
+[LICENSE](LICENSE) and the copyright notice in [COPYING](COPYING)).
+
+## Origin
+
+This project is based on
+[tarickb/sasl-xoauth2](https://github.com/tarickb/sasl-xoauth2) by Tarick
+Bedeir, up to version 0.28, and has been maintained independently since
+version 0.29 (see [ChangeLog](ChangeLog)). It is not affiliated with the
+original project. Distribution packages named `sasl-xoauth2` (e.g. in Debian
+and Ubuntu) and the original project's PPA contain the original code, not
+this version; to replace them, see [Removing Older
+Installations](#removing-older-installations). Report problems with this
+version, and send pull requests, to this repository.
 
 ## Background
 
