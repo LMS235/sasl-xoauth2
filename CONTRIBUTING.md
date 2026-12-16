@@ -1,28 +1,36 @@
 # How to Contribute
 
-We'd love to accept your patches and contributions to this project. There are
-just a few small guidelines you need to follow.
+Contributions are welcome: bug reports, documentation fixes and pull requests.
 
-## Contributor License Agreement
+## License of Contributions
 
-Contributions to this project must be accompanied by a Contributor License
-Agreement. You (or your employer) retain the copyright to your contribution;
-this simply gives us permission to use and redistribute your contributions as
-part of the project. Head over to <https://cla.developers.google.com/> to see
-your current agreements on file or to sign a new one.
+This project is licensed under the Apache License 2.0 (see [LICENSE](LICENSE)).
+Unless you state otherwise, any contribution you submit is licensed under the
+same terms, as described in section 5 of the license. You keep the copyright
+to your contribution. Only submit work that you have the right to license this
+way.
 
-You generally only need to submit a CLA once, so if you've already submitted one
-(even if it was for a different project), you probably don't need to do it
-again.
+## Bug Reports
 
-## Code reviews
+Include the version (`sasl-xoauth2-tool --version`), the distribution, and the
+relevant log lines. Never include tokens, client secrets, private keys or
+other credentials, and replace real mail addresses, host names and tenant IDs
+with placeholders.
 
-All submissions, including submissions by project members, require review. We
-use GitHub pull requests for this purpose. Consult
-[GitHub Help](https://help.github.com/articles/about-pull-requests/) for more
-information on using pull requests.
+## Pull Requests
 
-## Community Guidelines
+All changes, including those by maintainers, go through pull requests and
+need a passing CI run (build, tests, sanitizers, and checks of the scripts).
+Please:
 
-This project follows [Google's Open Source Community
-Guidelines](https://opensource.google/conduct/).
+- keep a pull request to one topic;
+- add or update tests where it makes sense;
+- update the README and, for user-visible changes, the ChangeLog;
+- keep the existing copyright notices; new files carry the Apache 2.0
+  header with "Copyright <year> The sasl-xoauth2 Authors".
+
+## Security Issues
+
+Do not report security vulnerabilities in public issues. Use GitHub's private
+vulnerability reporting for this repository ("Security" tab, "Report a
+vulnerability") instead.
