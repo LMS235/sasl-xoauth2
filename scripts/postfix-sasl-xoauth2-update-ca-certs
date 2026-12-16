@@ -1,41 +1,44 @@
 #!/bin/sh
+#
+# Keeps the CA bundle inside the Postfix chroot up to date, so that
+# sasl-xoauth2 can verify the token endpoint from a chrooted smtp process.
+# Install as an update-ca-certificates hook (see the README):
+#
+#   install -m 755 postfix-sasl-xoauth2-update-ca-certs /etc/ca-certificates/update.d/
+#
+# Only ca-certificates.crt is copied. Debian's and Ubuntu's Postfix start
+# script (Postfix 3.9 and later) removes etc/ssl/certs inside the chroot when
+# it finds certificates from older Postfix packages there (it checks for
+# GlobalSign_Root_CA.pem), so a copy of the whole directory would be deleted
+# at the next Postfix start. Set chroot_extra_files in /etc/default/postfix as
+# well (see the README), so that Postfix copies the bundle at every start.
 
 set -eu
 
-if [ ! -d /var/spool/postfix ]; then
+queue_dir=$(postconf -h queue_directory 2>/dev/null || true)
+[ -n "$queue_dir" ] || queue_dir=/var/spool/postfix
+
+if [ ! -d "$queue_dir" ]; then
     echo "Postfix chroot not found, skipping copying CA certs"
     exit 0
 fi
 
-dest=/var/spool/postfix/etc/ssl
-mkdir -p "$dest"
+src=/etc/ssl/certs/ca-certificates.crt
+dest="$queue_dir/etc/ssl/certs"
 
-# Build the new copy next to the old one and only then swap it in, so that
-# certificates removed from the system (e.g. distrusted CAs) disappear from the
-# chroot as well, and a failed copy leaves the old certificates in place.
-tmp=$(mktemp -d "$dest/.certs.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
-
-# /etc/ssl/certs is mostly symlinks into /usr/share/ca-certificates, which does
-# not exist inside the chroot: copy what they point to (-L). Skip dangling
-# symlinks rather than failing.
-for entry in /etc/ssl/certs/* /etc/ssl/certs/.[!.]*; do
-    if [ ! -e "$entry" ]; then
-        [ -L "$entry" ] && echo "Skipping dangling symlink $entry" >&2
-        continue
-    fi
-    cp -RL "$entry" "$tmp/"
-done
-
-if [ ! -s "$tmp/ca-certificates.crt" ]; then
-    echo "No ca-certificates.crt in /etc/ssl/certs, keeping existing chroot copy" >&2
+if [ ! -s "$src" ]; then
+    echo "No $src, keeping existing chroot copy" >&2
     exit 0
 fi
-chmod 755 "$tmp"
 
-rm -rf "$dest/certs.old"
-if [ -e "$dest/certs" ]; then
-    mv "$dest/certs" "$dest/certs.old"
-fi
-mv "$tmp" "$dest/certs"
-rm -rf "$dest/certs.old"
+# The Postfix user must be able to read the bundle, whatever the umask.
+(umask 022 && mkdir -p "$dest")
+
+# Write the new copy next to the old one and rename it into place, so that
+# the plugin never sees a missing or partly written bundle.
+tmp=$(mktemp "$dest/.ca-certificates.crt.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+cp "$src" "$tmp"
+chmod 644 "$tmp"
+mv -f "$tmp" "$dest/ca-certificates.crt"
+trap - EXIT

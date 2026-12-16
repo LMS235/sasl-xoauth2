@@ -88,3 +88,8 @@ jobs:
 
       - name: Check CA certificate script
         run: shellcheck scripts/postfix-sasl-xoauth2-update-ca-certs
+
+      - name: Check Checkmk local check
+        run: |
+          bash -n contrib/checkmk/sasl_xoauth2
+          shellcheck contrib/checkmk/sasl_xoauth2
